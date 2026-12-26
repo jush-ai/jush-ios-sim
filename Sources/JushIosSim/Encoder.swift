@@ -33,6 +33,8 @@ final class Encoder: @unchecked Sendable {
   private var changed = true
   /// The module asked for the picture once more.
   private var repeatAsked = false
+  /// The newest mark the module asked the pictures to say.
+  private var mark: UInt32 = 0
   private var sequence: UInt32 = 0
   /// Frames handed to the encoder, which numbers them in this order.
   private var submitted: UInt32 = 0
@@ -151,6 +153,18 @@ final class Encoder: @unchecked Sendable {
     schedule()
   }
 
+  /// Codes the screen as it is once more, as `repeatPicture` does, and says
+  /// `mark` in that picture and in every later one: they show whatever the
+  /// screen had drawn by now.
+  func mark(_ mark: UInt32) {
+    lock.withLock {
+      // Messages can overtake one another.
+      self.mark = max(self.mark, mark)
+      repeatAsked = true
+    }
+    schedule()
+  }
+
   func keyFrame() {
     lock.withLock { forceKey = true }
     queue.async { [self] in encode() }
@@ -181,6 +195,9 @@ final class Encoder: @unchecked Sendable {
 
   /// Encodes the picture as it is now, on the encoder's queue.
   private func encode() {
+    // Read before the picture is taken: a mark that comes in between is not
+    // said by a picture from before it.
+    let mark = lock.withLock { self.mark }
     guard let session, let image = session.asHeld(display), let pool,
       // A picture turned the other way than the capture is laid out waits
       // for the capture of its orientation, which jush-mobile starts.
@@ -226,12 +243,12 @@ final class Encoder: @unchecked Sendable {
         fail("a frame did not encode (\(status))")
         return
       }
-      send(sample, timestamp: now, repeated: repeated)
+      send(sample, timestamp: now, repeated: repeated, mark: mark)
     }
     if status != noErr { fail("a frame did not encode (\(status))") }
   }
 
-  private func send(_ sample: CMSampleBuffer, timestamp: CFTimeInterval, repeated: Bool) {
+  private func send(_ sample: CMSampleBuffer, timestamp: CFTimeInterval, repeated: Bool, mark: UInt32) {
     let (bytes, key) = annexB(sample)
     let sequence = lock.withLock { () -> UInt32 in
       self.sequence &+= 1
@@ -239,7 +256,7 @@ final class Encoder: @unchecked Sendable {
     }
     output.video(
       capture: capture, sequence: sequence, key: key, repeated: repeated && !key, timestamp: timestamp * 1_000_000,
-      width: width, height: height, bytes)
+      width: width, height: height, mark: mark, bytes)
   }
 
   private func fail(_ message: String) {

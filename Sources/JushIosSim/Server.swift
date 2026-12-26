@@ -120,7 +120,8 @@ final class Server: @unchecked Sendable {
     case "swipe":
       try await session.swipe(
         from: CGPoint(x: double(params["x1"]), y: double(params["y1"])),
-        to: CGPoint(x: double(params["x2"]), y: double(params["y2"])))
+        to: CGPoint(x: double(params["x2"]), y: double(params["y2"])),
+        rests: params["rests"] as? Bool ?? false)
       return ([:], nil)
     case "button":
       try await session.button(params["button"] as? String ?? "")
@@ -176,6 +177,11 @@ final class Server: @unchecked Sendable {
       return ([:], nil)
     case "captureRepeat":
       session.captureRepeat(capture: UInt32((params["capture"] as? NSNumber)?.uint32Value ?? 0))
+      return ([:], nil)
+    case "captureMark":
+      session.captureMark(
+        capture: UInt32((params["capture"] as? NSNumber)?.uint32Value ?? 0),
+        mark: (params["mark"] as? NSNumber)?.uint32Value ?? 0)
       return ([:], nil)
     case "captureAck":
       session.captureAck(

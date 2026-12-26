@@ -45,12 +45,12 @@ final class Output: @unchecked Sendable {
 
   /// A capture's picture: its header, then the H.264 Annex B bytes. The
   /// flags say a key frame (1) and a picture coded again at the module's
-  /// asking (2).
+  /// asking (2); the header ends with the newest mark the picture says.
   func video(
     capture: UInt32, sequence: UInt32, key: Bool, repeated: Bool, timestamp: Double, width: Int, height: Int,
-    _ bytes: Data
+    mark: UInt32, _ bytes: Data
   ) {
-    var payload = Data(capacity: 24 + bytes.count)
+    var payload = Data(capacity: 28 + bytes.count)
     payload.appendBigEndian(capture)
     payload.appendBigEndian(sequence)
     payload.append((key ? 1 : 0) | (repeated ? 2 : 0))
@@ -58,6 +58,7 @@ final class Output: @unchecked Sendable {
     payload.appendBigEndian(timestamp.bitPattern)
     payload.appendBigEndian(UInt16(clamping: width))
     payload.appendBigEndian(UInt16(clamping: height))
+    payload.appendBigEndian(mark)
     payload.append(bytes)
     write(.video, payload)
   }

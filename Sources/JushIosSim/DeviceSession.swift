@@ -244,6 +244,8 @@ final class DeviceSession: @unchecked Sendable {
   /// The quarter turns clockwise the lit display shows while the device is
   /// upright, which the orientation the screen reports leaves out.
   private var natural = 0
+  /// The edge of the screen the finger on it came from.
+  private var fingerEdge = SimulatorHIDEdge.none
   /// How the device is held: the orientation it was last turned to, which
   /// the app on either display may have refused.
   private var held = Turn.portrait
@@ -708,30 +710,34 @@ final class DeviceSession: @unchecked Sendable {
 
   // MARK: Input
 
-  /// The point the HID takes for the upright point `x`, `y`. On the primary
-  /// display, the HID takes the framebuffer's portrait points, whichever way
-  /// the screen turns; on iPhone Duo's inner display it takes the upright
-  /// points themselves, held either way, as it turns them by the display's
-  /// own rotation (iOS 27.1: a tap at the portrait point of the Settings icon
-  /// on the open device missed it, one at its upright point opened it).
-  private func devicePoint(_ x: Double, _ y: Double) -> (Double, Double) {
-    let (turn, points, primary) = lock.withLock { () -> (Turn, CGSize, Bool) in
-      let primary = layout?.fold.map { display == $0.outer.uniqueID } ?? true
-      return (faces[display ?? ""]?.turn ?? .portrait, portraitPoints, primary)
+  // Each point is one of the upright screen: idb itself turns it by the
+  // rotation the display reports.
+
+  /// How far inside the screen a finger still comes from its edge, in points:
+  /// the home indicator, which a person pulls up, is about 10 points in.
+  private static let edgeReach = 20.0
+
+  /// The edge of the screen a finger that lands at `x`, `y` comes from. iOS
+  /// tells its system gestures, such as the swipe up to the Home Screen, by
+  /// what the finger says of it, not by where the finger is.
+  private func edge(atX x: Double, y: Double) -> SimulatorHIDEdge {
+    let size = lock.withLock { () -> CGSize in
+      let turn = faces[display ?? ""]?.turn ?? .portrait
+      let sideways = turn == .landscapeLeft || turn == .landscapeRight
+      return sideways ? CGSize(width: portraitPoints.height, height: portraitPoints.width) : portraitPoints
     }
-    guard primary else { return (x, y) }
-    let width = points.width
-    let height = points.height
-    switch turn {
-    case .portrait: return (x, y)
-    case .landscapeLeft: return (width - y, x)
-    case .portraitUpsideDown: return (width - x, height - y)
-    case .landscapeRight: return (y, height - x)
-    }
+    let edges: [(SimulatorHIDEdge, Double)] = [
+      (.bottom, size.height - y), (.top, y), (.left, x), (.right, size.width - x),
+    ]
+    let (edge, distance) = edges.min { $0.1 < $1.1 }!
+    return distance <= Self.edgeReach ? edge : .none
   }
 
-  private func send(_ event: SimulatorHIDEvent) async throws {
-    try await hid.hid.send(event: event, logger: simulator.logger)
+  /// Sends `event`, and waits until the guest had the time to take it unless
+  /// it is one of a stream, such as a finger's: idb waits 80 ms, in which a
+  /// finger moves a long way.
+  private func send(_ event: SimulatorHIDEvent, streamed: Bool = false) async throws {
+    try await hid.hid.send(event: event, logger: simulator.logger, drain: streamed ? .onClose : .perEvent)
   }
 
   /// A viewer's finger, which a fold under way takes away: the point it
@@ -739,31 +745,40 @@ final class DeviceSession: @unchecked Sendable {
   /// the display changes is dropped, as a finger on a phone being folded
   /// reaches nothing, rather than failed back to the viewer.
   func touch(phase: String, x: Double, y: Double) async throws {
-    let (px, py) = devicePoint(x, y)
+    let from = phase == "down" ? edge(atX: x, y: y) : lock.withLock { fingerEdge }
+    lock.withLock { fingerEdge = from }
     let event: SimulatorHIDEvent
     switch phase {
     // A finger that moves is a contact still down, at its new place.
-    case "down", "move": event = .touch(direction: .down, x: px, y: py)
-    case "up": event = .touch(direction: .up, x: px, y: py)
+    case "down", "move": event = .touch(direction: .down, x: x, y: y, edge: from)
+    case "up": event = .touch(direction: .up, x: x, y: y, edge: from)
     default: throw HelperError("a touch is down, move or up, not \(phase)")
     }
     do {
-      try await send(event)
+      try await send(event, streamed: true)
     } catch SimulatorDisplayError.changed, SimulatorDisplayError.transitioning {
       log("\(simulator.name): a touch came as its display changed, and is dropped")
     }
   }
 
   func tap(x: Double, y: Double, seconds: Double) async throws {
-    let (px, py) = devicePoint(x, y)
-    try await send(seconds > 0 ? .tapAt(x: px, y: py, duration: seconds) : .tapAt(x: px, y: py))
+    try await send(seconds > 0 ? .tapAt(x: x, y: y, duration: seconds) : .tapAt(x: x, y: y))
   }
 
-  func swipe(from: CGPoint, to: CGPoint) async throws {
-    let (x1, y1) = devicePoint(from.x, from.y)
-    let (x2, y2) = devicePoint(to.x, to.y)
-    try await send(
-      .swipe(x1, yStart: y1, xEnd: x2, yEnd: y2, delta: SimulatorHIDEvent.defaultSwipeDelta, duration: 0.3))
+  /// A finger that swipes. One that rests at the end before it lifts leaves
+  /// the screen where the finger did; else the screen glides on.
+  func swipe(from start: CGPoint, to end: CGPoint, rests: Bool) async throws {
+    let from = edge(atX: start.x, y: start.y)
+    let swipe = SimulatorHIDEvent.swipe(
+      start.x, yStart: start.y, xEnd: end.x, yEnd: end.y, delta: SimulatorHIDEvent.defaultSwipeDelta, duration: 0.3,
+      edge: from)
+    guard rests, let events = swipe.subEvents, let lift = events.last else { return try await send(swipe) }
+    // iOS keeps the speed of a finger that says nothing, so a resting one
+    // trembles, as a person's does: a contact at the same place is no news.
+    let rest = (0..<6).flatMap { sample -> [SimulatorHIDEvent] in
+      [.touch(direction: .down, x: end.x, y: end.y + (sample % 2 == 0 ? 0.5 : 0), edge: from), .delay(0.016)]
+    }
+    try await send(.composite(events.dropLast() + rest + [lift]))
   }
 
   func button(_ name: String) async throws {
@@ -779,7 +794,7 @@ final class DeviceSession: @unchecked Sendable {
   }
 
   func key(usage: UInt32, down: Bool) async throws {
-    try await send(.keyboard(direction: down ? .down : .up, keyCode: usage))
+    try await send(.keyboard(direction: down ? .down : .up, keyCode: usage), streamed: true)
   }
 
   /// Types each key, holding Shift for those that need it.
@@ -1033,6 +1048,10 @@ final class DeviceSession: @unchecked Sendable {
 
   func captureRepeat(capture: UInt32) {
     lock.withLock { captures[capture] }?.repeatPicture()
+  }
+
+  func captureMark(capture: UInt32, mark: UInt32) {
+    lock.withLock { captures[capture] }?.mark(mark)
   }
 
   func captureAck(capture: UInt32, sequence: UInt32, window: UInt32, order: UInt64) {
