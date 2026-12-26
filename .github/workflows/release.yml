@@ -1,0 +1,67 @@
+# Builds the helper, checks that the archive's program starts and, when asked,
+# publishes it as a release.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release number (1, 2, …)
+        required: true
+      publish:
+        description: Publish the release when the check passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        run: |
+          xcodebuild -version | tee xcode.txt
+          ./build.sh out
+      # Listing the simulators loads idb's libraries and Xcode's private
+      # frameworks, so a helper that cannot start fails here.
+      - name: Check
+        run: |
+          mkdir unpacked
+          zstd -dc out/jush-ios-sim.tar.zst | tar -x -C unpacked
+          codesign --verify --strict unpacked/jush-ios-sim
+          unpacked/jush-ios-sim list | python3 -c 'import json, sys; json.load(sys.stdin)'
+          test -x unpacked/Resources/SimulatorFrameworkBridge-iOS
+      - name: Name the Xcode it was built with
+        run: echo "Built with $(paste -sd ' ' xcode.txt)." > out/notes.md
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: out
+
+  publish:
+    name: Publish
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RELEASE: ${{ inputs.release }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+      - name: Publish
+        run: |
+          if gh release view "$RELEASE" > /dev/null 2>&1; then
+            echo "release $RELEASE exists" >&2
+            exit 1
+          fi
+          gh release create "$RELEASE" --target "$GITHUB_SHA" --title "$RELEASE" \
+            --notes-file notes.md jush-ios-sim.tar.zst SHA256SUMS
