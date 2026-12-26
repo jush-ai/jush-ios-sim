@@ -1,5 +1,5 @@
 # Builds the helper, checks that the archive's program starts and, when asked,
-# publishes it as a release.
+# publishes it as a release, from main only.
 name: Release
 
 on:
@@ -21,6 +21,11 @@ jobs:
     name: Build
     runs-on: macos-26
     steps:
+      - name: Refuse to publish another branch
+        if: inputs.publish && github.ref != 'refs/heads/main'
+        run: |
+          echo "a release is published from main, not $GITHUB_REF_NAME" >&2
+          exit 1
       - uses: actions/checkout@v7
       - name: Build
         run: |

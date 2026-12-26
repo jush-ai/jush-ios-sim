@@ -1,8 +1,8 @@
 #!/bin/bash
 #
 # Builds jush-ios-sim.tar.zst, the archive jush-mobile carries: the helper, the
-# stub frameworks it loads from beside itself, idb's guest bridge and idb's
-# license.
+# stub frameworks it loads from beside itself, idb's guest bridge, and Jush's
+# and idb's licenses.
 #
 #   ./build.sh [<output directory, out/ by default>]
 #

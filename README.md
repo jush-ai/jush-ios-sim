@@ -36,10 +36,11 @@ compatibility between versions: change both sides together.
    ./build.sh
    ```
 
-2. Build Jush with it, and try the change on a simulator:
+2. Build Jush with it, named by its absolute path, and try the change on a
+   simulator:
 
    ```sh
-   JUSH_MOBILE_IOS_HELPER_ARCHIVE=<this repository>/out/jush-ios-sim.tar.zst \
+   JUSH_MOBILE_IOS_HELPER_ARCHIVE=/<path>/jush-ios-sim/out/jush-ios-sim.tar.zst \
      cargo build --workspace
    ```
 
